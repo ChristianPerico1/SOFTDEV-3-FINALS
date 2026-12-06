@@ -3,5 +3,5 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
-  base: '/SOFTDEV3/'
+  base: process.env.GITHUB_ACTIONS ? '/SOFTDEV-3-FINALS/' : '/'
 });
