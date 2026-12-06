@@ -1182,7 +1182,7 @@ function App() {
       ? classes.filter(classItem => classItem.instructor_id === authUser.id)
       : classes;
     const selectedClassIds = [...new Set(studentDetails.classIds)];
-    if (!selectedClassIds.length) {
+    if (!editing && !selectedClassIds.length) {
       return "Select at least one class to enroll this student.";
     }
     if (selectedClassIds.some(classId => !accessibleClasses.some(classItem => classItem.id === classId))) {
@@ -1199,7 +1199,20 @@ function App() {
       };
 
       if (editing) {
-        const newClassIds = selectedClassIds.filter(classId => !editing.classIds.includes(classId));
+        const existingClassIds = [...new Set(editing.classIds)];
+        const newClassIds = selectedClassIds.filter(classId => !existingClassIds.includes(classId));
+        const removedClassIds = existingClassIds.filter(classId => !selectedClassIds.includes(classId));
+        let persistedClassIds = [...existingClassIds];
+
+        function updateEnrollmentState(classIds) {
+          setEditing(previous => previous?.id === editing.id
+            ? { ...previous, classIds }
+            : previous);
+          setDatabaseStudents(previous => previous.map(student => student.id === editing.id
+            ? { ...student, classIds }
+            : student));
+        }
+
         if (newClassIds.length) {
           const { error: enrollmentError } = await supabase
             .from("class_students")
@@ -1212,13 +1225,32 @@ function App() {
             console.error("Student enrollment failed:", enrollmentError.message);
             return "Unable to enroll the student in the selected class. Student details were not changed.";
           }
-          const updatedClassIds = [...editing.classIds, ...newClassIds];
-          setEditing(previous => previous?.id === editing.id
-            ? { ...previous, classIds: updatedClassIds }
-            : previous);
-          setDatabaseStudents(previous => previous.map(student => student.id === editing.id
-            ? { ...student, classIds: updatedClassIds }
-            : student));
+          persistedClassIds = [...persistedClassIds, ...newClassIds];
+          updateEnrollmentState(persistedClassIds);
+        }
+
+        if (removedClassIds.length) {
+          const { data: removedEnrollments, error: removalError } = await supabase
+            .from("class_students")
+            .delete()
+            .eq("student_id", editing.id)
+            .in("class_id", removedClassIds)
+            .select("class_id");
+
+          if (removalError) {
+            console.error("Student enrollment removal failed:", removalError.message);
+            return newClassIds.length
+              ? "New enrollments were saved, but selected enrollments could not be removed. Student details were not changed."
+              : "Unable to remove the selected enrollment. Student details were not changed.";
+          }
+
+          const removedIds = new Set((removedEnrollments || []).map(enrollment => enrollment.class_id));
+          persistedClassIds = persistedClassIds.filter(classId => !removedIds.has(classId));
+          updateEnrollmentState(persistedClassIds);
+
+          if (removedClassIds.some(classId => !removedIds.has(classId))) {
+            return "Some enrollments could not be removed. Completed enrollment changes were saved; student details were not changed. Please retry.";
+          }
         }
 
         const { data, error } = await supabase
@@ -1230,13 +1262,13 @@ function App() {
 
         if (error) {
           console.error("Student update failed:", error.message);
-          return newClassIds.length
-            ? "Enrollment was added, but student details could not be updated. Please retry the edit."
+          return newClassIds.length || removedClassIds.length
+            ? "Class enrollments were saved, but student details could not be updated. Please retry the edit."
             : "Unable to update the student. Please check your access and try again.";
         }
 
         setDatabaseStudents(previous => previous.map(student => student.id === data.id
-          ? { ...data, classIds: [...editing.classIds, ...newClassIds] }
+          ? { ...data, classIds: persistedClassIds }
           : student));
       } else {
         const studentId = crypto.randomUUID();
@@ -2154,7 +2186,7 @@ function StudentModal({student,classes,classesLoading,classesError,saving,onClos
       setError("Please complete the student number, first name, and last name.");
       return;
     }
-    if (!studentDetails.classIds.length) {
+    if (!student && !studentDetails.classIds.length) {
       setError("Select at least one class to enroll this student.");
       return;
     }
@@ -2264,9 +2296,14 @@ function StudentModal({student,classes,classesLoading,classesError,saving,onClos
                         <strong>{classItem.program_name?.trim() || "Not assigned"}</strong>
                         <span>{classItem.section?.trim() || "Not assigned"} · {classItem.subject_name?.trim() || "Not assigned"} · {classItem.school_year?.trim() || "Not assigned"}</span>
                       </span>
-                      {existingEnrollment
-                        ? <span className="student-enrollment-status">Enrolled</span>
-                        : <button type="button" className="text-button danger-text" onClick={()=>toggleClass(classItem.id,false)} disabled={saving}>Remove</button>}
+                      <button
+                        type="button"
+                        className="enrollment-remove-button"
+                        aria-label={`Remove ${classItem.subject_name?.trim() || classItem.class_name || "class"} enrollment`}
+                        title={existingEnrollment ? "Remove saved enrollment" : "Remove selected class"}
+                        onClick={()=>toggleClass(classItem.id,false)}
+                        disabled={saving}
+                      ><X size={15}/></button>
                     </div>;
                   })
                   : <p className="student-selection-empty">No class offerings selected.</p>}

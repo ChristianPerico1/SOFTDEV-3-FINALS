@@ -750,7 +750,22 @@ td{font-size:13px;padding:13px 12px;line-height:1.45}
 .student-selected-class>span:first-child{display:grid;gap:4px;min-width:0}
 .student-selected-class strong{color:#34445c;font-size:12px;line-height:1.4}
 .student-selected-class>span:first-child>span{color:#7b8799;font-size:11px;line-height:1.45;overflow-wrap:anywhere}
-.student-selected-class .text-button{flex:0 0 auto;min-height:34px}
+.enrollment-remove-button{
+  display:grid;
+  flex:0 0 30px;
+  place-items:center;
+  width:30px;
+  height:30px;
+  padding:0;
+  border:1px solid #fecaca;
+  border-radius:7px;
+  background:#fff;
+  color:#dc2626;
+  cursor:pointer;
+}
+.enrollment-remove-button:hover:not(:disabled){background:#fff1f2}
+.enrollment-remove-button:focus-visible{outline:3px solid #93c5fd;outline-offset:2px}
+.enrollment-remove-button:disabled{cursor:not-allowed;opacity:.55}
 .student-enrollment-status{
   flex:0 0 auto;
   padding:5px 8px;
@@ -1519,6 +1534,12 @@ thead,.table-wrap th{background:var(--surface-subtle);color:var(--text-secondary
   border-color:var(--border-color);
   background:var(--surface-subtle);
 }
+[data-theme="dark"] .enrollment-remove-button{
+  border-color:#7f1d2d;
+  background:#351923;
+  color:#fca5a5;
+}
+[data-theme="dark"] .enrollment-remove-button:hover:not(:disabled){background:#4a2028}
 [data-theme="dark"] .student-enrollment-status{
   background:var(--active-background);
   color:#bfdbfe;
