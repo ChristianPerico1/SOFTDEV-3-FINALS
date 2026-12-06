@@ -4,7 +4,7 @@ import {
   Activity, Bell, BookOpen, CalendarDays, Check, CheckCheck, ChevronDown,
   ClipboardCheck, Download, FileBarChart, GraduationCap, LayoutDashboard,
   Eye, EyeOff, LogOut, Menu, Plus, Search, Settings, ShieldCheck,
-  SlidersHorizontal, UserRound, Users, X, AlertTriangle
+  SlidersHorizontal, Sun, Moon, UserRound, Users, X, AlertTriangle
 } from "lucide-react";
 
 const initialStudents = [
@@ -162,7 +162,7 @@ function App() {
   const [reportError, setReportError] = useState("");
   const [section, setSection] = useState("All sections");
   const [search, setSearch] = useState("");
-  const [studentSection, setStudentSection] = useState("All sections");
+  const [studentClassId, setStudentClassId] = useState("");
   const [studentSearch, setStudentSearch] = useState("");
   const [studentModal, setStudentModal] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -175,6 +175,7 @@ function App() {
     const savedName = readStore("sa_teacher", "");
     return typeof savedName === "string" ? savedName.trim() : "";
   });
+  const [darkModeEnabled, setDarkModeEnabled] = useState(false);
   const teacherName = customDisplayName.trim() ||
     (typeof profile?.full_name === "string" ? profile.full_name.trim() : "") ||
     authUser?.email ||
@@ -257,7 +258,7 @@ function App() {
       try {
         let query = supabase
           .from("classes")
-          .select("id, class_name, section, instructor_id, school_year, created_at")
+          .select("id, program_name, section, subject_name, class_name, instructor_id, school_year, created_at")
           .order("created_at", { ascending: false });
 
         if (role === "instructor") {
@@ -1005,20 +1006,32 @@ function App() {
       .toLowerCase()
       .includes(search.toLowerCase())
   );
-  const studentSections = useMemo(() => [
-    "All sections",
-    ...new Set(classes.map(classItem => classItem.section))
-  ], [classes]);
-  const filteredDatabaseStudents = databaseStudents.filter(student => {
-    const classSections = classes
-      .filter(classItem => student.classIds.includes(classItem.id))
-      .map(classItem => classItem.section);
+  const classesById = useMemo(() => new Map(classes.map(classItem => [classItem.id, classItem])), [classes]);
+  const filteredDatabaseStudents = databaseStudents.map(student => {
+    const enrolledClasses = [...new Set(student.classIds)]
+      .map(classId => classesById.get(classId))
+      .filter(Boolean);
+    const programs = [...new Set(enrolledClasses.map(classItem => classItem.program_name?.trim()).filter(Boolean))];
+    const sections = [...new Set(enrolledClasses.map(classItem => classItem.section?.trim()).filter(Boolean))];
     const fullName = `${student.first_name} ${student.last_name}`.trim();
-    return (studentSection === "All sections" || classSections.includes(studentSection)) &&
-      `${fullName} ${student.student_number} ${student.email || ""} ${classSections.join(" ")}`
-        .toLowerCase()
-        .includes(studentSearch.toLowerCase());
-  });
+    const searchText = [
+      fullName,
+      student.student_number,
+      student.email || "",
+      ...programs,
+      ...sections,
+      ...enrolledClasses.map(classItem => classItem.subject_name || classItem.class_name || "")
+    ].join(" ").toLowerCase();
+
+    return {
+      ...student,
+      programs,
+      sections,
+      matchesFilters:
+        (!studentClassId || student.classIds.includes(studentClassId)) &&
+        searchText.includes(studentSearch.toLowerCase())
+    };
+  }).filter(student => student.matchesFilters);
   const counts = students.reduce((a, s) => {
     const status = todays[s.id] || "Unmarked";
     a[status] = (a[status] || 0) + 1;
@@ -1342,8 +1355,10 @@ function App() {
         query = supabase
           .from("classes")
           .update({
-            class_name: classDetails.class_name,
+            program_name: classDetails.program_name || null,
             section: classDetails.section,
+            subject_name: classDetails.subject_name || null,
+            class_name: classDetails.subject_name || classEditing.class_name || classDetails.program_name,
             school_year: classDetails.school_year
           })
           .eq("id", classEditing.id);
@@ -1355,13 +1370,17 @@ function App() {
         query = supabase
           .from("classes")
           .insert({
-            ...classDetails,
+            program_name: classDetails.program_name,
+            section: classDetails.section,
+            subject_name: classDetails.subject_name || null,
+            class_name: classDetails.subject_name || classDetails.program_name,
+            school_year: classDetails.school_year,
             instructor_id: authUser.id
           });
       }
 
       const { data, error } = await query
-        .select("id, class_name, section, instructor_id, school_year, created_at")
+        .select("id, program_name, section, subject_name, class_name, instructor_id, school_year, created_at")
         .single();
 
       if (error) {
@@ -1481,7 +1500,7 @@ function App() {
     return <Login authError={authError || "Your account profile is missing or has an invalid role."} />;
   }
 
-  return <div className="app-shell">
+  return <div className="app-shell" data-theme={darkModeEnabled ? "dark" : "light"}>
     <aside id="primary-sidebar" ref={sidebarRef} className={`sidebar ${mobileNav ? "sidebar-open" : ""}`}
       aria-label="Primary navigation">
       <div className="brand"><div className="brand-mark"><Check size={17} strokeWidth={3} /></div><span>StudentAttend</span>
@@ -1605,25 +1624,30 @@ function App() {
           {classesError&&<p className="form-error" role="alert">{classesError}</p>}
           <div className="panel table-panel">
             <div className="panel-heading"><div><h3>Class directory</h3><p>{classesLoading ? "Loading classes..." : `${classes.length} classes`}</p></div></div>
-            <div className="table-wrap"><table><thead><tr><th>CLASS NAME</th><th>SECTION</th><th>SCHOOL YEAR</th><th>ACTION</th></tr></thead>
+            <div className="table-wrap"><table className="classes-table"><colgroup>
+              <col className="classes-program-column"/><col className="classes-section-column"/>
+              <col className="classes-subject-column"/><col className="classes-year-column"/>
+              <col className="classes-actions-column"/>
+            </colgroup><thead><tr><th scope="col">PROGRAM</th><th scope="col">SECTION</th><th scope="col">SUBJECT NAME</th><th scope="col">SCHOOL YEAR</th><th scope="col">ACTIONS</th></tr></thead>
               <tbody>
                 {classesLoading
-                  ? <tr><td colSpan="4">Loading classes...</td></tr>
+                  ? <tr><td colSpan="5" className="classes-table-state">Loading classes...</td></tr>
                   : classesError
-                    ? <tr><td colSpan="4">Classes could not be loaded.</td></tr>
+                    ? <tr><td colSpan="5" className="classes-table-state">Classes could not be loaded.</td></tr>
                   : classes.length
                     ? classes.map(classItem => <tr key={classItem.id}>
-                      <td><strong>{classItem.class_name}</strong></td>
-                      <td>{classItem.section}</td>
-                      <td>{classItem.school_year}</td>
-                      <td>
-                        <button className="text-button" onClick={() => {setClassEditing(classItem);setClassModal(true);}}>Edit</button>
-                        <button className="text-button danger-text" onClick={() => deleteClass(classItem)} disabled={classDeletingId === classItem.id}>
+                      <td>{classItem.program_name?.trim() || "Not assigned"}</td>
+                      <td>{classItem.section?.trim() || "Not assigned"}</td>
+                      <td><strong>{classItem.subject_name?.trim() || "Not assigned"}</strong></td>
+                      <td>{classItem.school_year?.trim() || "Not assigned"}</td>
+                      <td><div className="class-directory-actions">
+                        <button type="button" className="text-button" onClick={() => {setClassEditing(classItem);setClassModal(true);}}>Edit</button>
+                        <button type="button" className="text-button danger-text" onClick={() => deleteClass(classItem)} disabled={classDeletingId === classItem.id}>
                           {classDeletingId === classItem.id ? "Deleting..." : "Delete"}
                         </button>
-                      </td>
+                      </div></td>
                     </tr>)
-                    : <tr><td colSpan="4">No classes found. Add a class to get started.</td></tr>}
+                    : <tr><td colSpan="5" className="classes-table-state">No classes found. Add a class to get started.</td></tr>}
               </tbody>
             </table></div>
           </div>
@@ -1632,33 +1656,38 @@ function App() {
         {page === "Students" && <section>
           <PageHeading title="Students" subtitle="Manage your class list and student information." action={<button className="button button-primary" disabled={databaseStudentsLoading||classesLoading||!!classesError||!classes.length} onClick={() => {setEditing(null);setStudentModal(true);}}><Plus size={16}/> Add student</button>}/>
           {databaseStudentsError&&<p className="form-error" role="alert">{databaseStudentsError}</p>}
-          <div className="toolbar"><div className="search-box"><Search size={16}/><input placeholder="Search by name, ID, or section" value={studentSearch} onChange={e => setStudentSearch(e.target.value)}/></div>
-            <div className="field-inline"><label>Section</label><select value={studentSection} onChange={e => setStudentSection(e.target.value)}>{studentSections.map(s => <option key={s}>{s}</option>)}</select></div></div>
+          <div className="toolbar students-toolbar">
+            <div className="search-box"><Search size={16}/><input aria-label="Search students" placeholder="Search name, ID, email, program, section, or subject" value={studentSearch} onChange={e => setStudentSearch(e.target.value)}/></div>
+            <div className="field-inline"><label htmlFor="student-class-filter">Filter by Class</label><select id="student-class-filter" value={studentClassId} onChange={e => setStudentClassId(e.target.value)}>
+              <option value="">All Classes</option>
+              {classes.map(classItem => <option key={classItem.id} value={classItem.id}>
+                {`${classItem.program_name?.trim() || "Not assigned"} – ${classItem.section?.trim() || "Not assigned"} – ${classItem.subject_name?.trim() || "Not assigned"}`}
+              </option>)}
+            </select></div>
+          </div>
           <div className="panel table-panel"><div className="panel-heading"><div><h3>Student directory</h3><p>{databaseStudentsLoading ? "Loading students..." : `${filteredDatabaseStudents.length} of ${databaseStudents.length} students`}</p></div></div>
-            <div className="table-wrap"><table><thead><tr><th>STUDENT ID</th><th>NAME</th><th>EMAIL</th><th>SECTION</th><th>ACTION</th></tr></thead>
+            <div className="table-wrap"><table className="students-table"><thead><tr><th>STUDENT ID</th><th>NAME</th><th>EMAIL</th><th>PROGRAM</th><th>SECTION</th><th>ACTION</th></tr></thead>
               <tbody>{databaseStudentsLoading
-                ? <tr><td colSpan="5">Loading students...</td></tr>
+                ? <tr><td colSpan="6">Loading students...</td></tr>
                 : databaseStudentsError
-                  ? <tr><td colSpan="5">Students could not be loaded.</td></tr>
+                  ? <tr><td colSpan="6">Students could not be loaded.</td></tr>
                   : filteredDatabaseStudents.length
-                    ? filteredDatabaseStudents.map(student => {
-                      const classSections = student.classIds
-                        .map(classId => classes.find(classItem => classItem.id === classId)?.section)
-                        .filter(Boolean);
-                      return <tr key={student.id}>
+                    ? filteredDatabaseStudents.map(student => (
+                      <tr key={student.id}>
                         <td>{student.student_number}</td>
                         <td><strong>{`${student.first_name} ${student.last_name}`.trim()}</strong></td>
                         <td>{student.email || ""}</td>
-                        <td>{classSections.join(", ")}</td>
+                        <td>{student.programs.length ? student.programs.join(", ") : "Not assigned"}</td>
+                        <td>{student.sections.length ? student.sections.join(", ") : "Not assigned"}</td>
                         <td>
                           <button className="text-button" onClick={() => {setEditing(student);setStudentModal(true);}}>Edit</button>
                           <button className="text-button danger-text" onClick={() => deleteStudent(student)} disabled={studentDeletingId === student.id}>
                             {studentDeletingId === student.id ? "Deleting..." : "Remove"}
                           </button>
                         </td>
-                      </tr>;
-                    })
-                    : <tr><td colSpan="5">No students found. Add a student to get started.</td></tr>}
+                      </tr>
+                    ))
+                    : <tr><td colSpan="6">No students found. Add a student to get started.</td></tr>}
               </tbody></table></div>
           </div>
         </section>}
@@ -1699,6 +1728,26 @@ function App() {
 
         {page === "Settings" && <section><PageHeading title="Settings" subtitle="Manage your teacher profile and local application preferences."/>
           <div className="panel settings-panel"><div className="settings-icon"><UserRound size={22}/></div>
+            <div className="settings-section"><h3>Appearance</h3>
+              <div className="settings-field appearance-setting">
+                <div className="appearance-setting-copy">
+                  <strong>Dark Mode</strong>
+                  <p>Switch between light and dark appearance.</p>
+                </div>
+                <button
+                  type="button"
+                  className={`appearance-toggle${darkModeEnabled ? " is-enabled" : ""}`}
+                  role="switch"
+                  aria-checked={darkModeEnabled}
+                  aria-label="Dark Mode"
+                  onClick={()=>setDarkModeEnabled(enabled=>!enabled)}
+                >
+                  <span className="appearance-toggle-icon">{darkModeEnabled?<Moon size={14}/>:<Sun size={14}/>}</span>
+                  <span className="appearance-toggle-thumb"/>
+                </button>
+              </div>
+            </div>
+            <div className="settings-divider"/>
             <div className="settings-section"><h3>Teacher profile</h3><p>Update the name displayed in the navigation bar.</p>
               <div className="settings-field"><label className="form-label" htmlFor="settings-display-name">Display name</label>
                 <input id="settings-display-name" className="settings-value-input" value={customDisplayName} onChange={e=>setCustomDisplayName(e.target.value)} onBlur={()=>setCustomDisplayName(name=>name.trim())} placeholder={teacherName}/>
@@ -2014,7 +2063,46 @@ function Login({authError}) {
   }
 
   return <div className="login-screen"><div className="login-brand-panel"><div className="brand brand-light"><div className="brand-mark"><Check size={17}/></div><span>StudentAttend</span></div>
-    <div className="login-copy"><span className="eyebrow">STUDENT ATTENDANCE</span><h1>Every class.<br/>Every student.<br/>Accounted for.</h1><p>A simple way to record attendance,<br/>track absences, and review class records.</p></div>
+    <div className="login-brand-content">
+      <svg className="login-illustration" viewBox="0 0 600 360" role="img" aria-labelledby="login-illustration-title login-illustration-desc" xmlns="http://www.w3.org/2000/svg">
+        <title id="login-illustration-title">Students using technology to track attendance</title>
+        <desc id="login-illustration-desc">Two students study at a laptop beside books and a digital attendance checklist.</desc>
+        <path d="M56 310c57-23 111-26 161-11 56 16 111 15 167-1 48-14 102-12 160 4v30H56z" fill="#1d4ed8"/>
+        <circle cx="298" cy="158" r="127" fill="#60a5fa" opacity=".34"/>
+        <path d="M92 235V116a9 9 0 0 1 9-9h102a9 9 0 0 1 9 9v119" fill="#dbeafe" stroke="#102a56" strokeWidth="5"/>
+        <path d="M104 120h96v100h-96z" fill="#bfdbfe"/>
+        <path d="M116 139h24m-24 15h18m35-15h20m-20 15h20" stroke="#fff" strokeWidth="7" strokeLinecap="round"/>
+        <path d="M105 235h104" stroke="#102a56" strokeWidth="6" strokeLinecap="round"/>
+        <path d="M399 245V114a9 9 0 0 1 9-9h100a9 9 0 0 1 9 9v131" fill="#fff" stroke="#102a56" strokeWidth="5"/>
+        <path d="M414 130h88v101h-88z" fill="#eff6ff"/>
+        <path d="m427 151 5 5 9-11m-14 30 5 5 9-11m-14 30 5 5 9-11" fill="none" stroke="#2563eb" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round"/>
+        <path d="M450 152h39m-39 30h39m-39 30h30" stroke="#93c5fd" strokeWidth="5" strokeLinecap="round"/>
+        <path d="M412 245h92" stroke="#102a56" strokeWidth="6" strokeLinecap="round"/>
+        <path d="M161 291c1-33 10-57 29-72l29-15 33 8 24 31 16 48z" fill="#bfdbfe" stroke="#102a56" strokeWidth="5" strokeLinejoin="round"/>
+        <path d="m214 206 13 20 24-13 18 18-21 26-35-7-18-31z" fill="#fff" stroke="#102a56" strokeWidth="4" strokeLinejoin="round"/>
+        <circle cx="226" cy="163" r="32" fill="#fff" stroke="#102a56" strokeWidth="5"/>
+        <path d="M194 158c2-27 21-40 42-32 13 5 20 16 20 29-14-1-24-9-30-18-7 12-18 20-32 21z" fill="#1e3a8a"/>
+        <path d="M206 169h2m34 0h2" stroke="#102a56" strokeWidth="5" strokeLinecap="round"/>
+        <path d="M218 183c5 4 11 4 16 0" fill="none" stroke="#2563eb" strokeWidth="4" strokeLinecap="round"/>
+        <path d="M283 291c2-33 12-56 31-71l28-15 33 8 25 31 16 47z" fill="#fff" stroke="#102a56" strokeWidth="5" strokeLinejoin="round"/>
+        <path d="m333 207 13 19 24-13 18 18-21 26-35-7-18-31z" fill="#93c5fd" stroke="#102a56" strokeWidth="4" strokeLinejoin="round"/>
+        <circle cx="346" cy="164" r="32" fill="#bfdbfe" stroke="#102a56" strokeWidth="5"/>
+        <path d="M314 157c1-22 16-37 35-36 19 1 30 15 30 34-13-3-24-11-31-21-9 13-20 20-34 23z" fill="#102a56"/>
+        <path d="M327 170h2m34 0h2" stroke="#102a56" strokeWidth="5" strokeLinecap="round"/>
+        <path d="M339 184c5 4 11 4 16 0" fill="none" stroke="#2563eb" strokeWidth="4" strokeLinecap="round"/>
+        <path d="M214 259h173l20 48H192z" fill="#dbeafe" stroke="#102a56" strokeWidth="5" strokeLinejoin="round"/>
+        <path d="M229 270h142l11 25H218z" fill="#fff"/>
+        <circle cx="301" cy="282" r="4" fill="#93c5fd"/>
+        <path d="M159 302h283" stroke="#102a56" strokeWidth="7" strokeLinecap="round"/>
+        <path d="M111 272h46v29h-46z" fill="#93c5fd" stroke="#102a56" strokeWidth="4"/>
+        <path d="M118 264h46v29h-46z" fill="#fff" stroke="#102a56" strokeWidth="4"/>
+        <path d="M124 256h46v29h-46z" fill="#bfdbfe" stroke="#102a56" strokeWidth="4"/>
+        <path d="M125 264h28m-28 8h20" stroke="#60a5fa" strokeWidth="3" strokeLinecap="round"/>
+        <path d="M468 274h29v28h-29z" fill="#fff" stroke="#102a56" strokeWidth="4"/>
+        <path d="m476 287 5 5 10-12" fill="none" stroke="#2563eb" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round"/>
+      </svg>
+      <div className="login-copy"><span className="eyebrow">STUDENT ATTENDANCE</span><h1>Every class.<br/>Every student.<br/>Accounted for.</h1><p>A simple way to record attendance,<br/>track absences, and review class records.</p></div>
+    </div>
     <span className="login-footer">CLASSROOM MANAGEMENT</span></div>
     <div className="login-form-side"><form className="login-card" onSubmit={handleSubmit} aria-busy={submitting}>
       <span className="eyebrow blue-text">WELCOME BACK</span><h2 id="login-title">Sign in to your account</h2><p className="login-sub">Enter your school account details to continue.</p>
@@ -2024,7 +2112,7 @@ function Login({authError}) {
       <div className="login-password-field"><input id="login-password" className="form-input" type={passwordVisible?"text":"password"} autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} required/>
         <button type="button" className="login-password-toggle" aria-label={passwordVisible?"Hide password":"Show password"} aria-pressed={passwordVisible}
           onClick={()=>setPasswordVisible(visible=>!visible)}>{passwordVisible?<EyeOff size={18}/>:<Eye size={18}/>}</button></div>
-      <div className="login-options"><label><input type="checkbox"/> Remember me</label><button type="button" className="text-button" onClick={()=>alert("Password recovery requires a connected authentication service.")}>Forgot password?</button></div>
+      <div className="login-options"><label><input type="checkbox"/> Remember me</label></div>
       {error&&<p id="login-error" className="form-error login-error" role="alert" aria-live="assertive">{error}</p>}
       <button className="button button-primary login-submit" type="submit" disabled={submitting} aria-busy={submitting}>{submitting?"Signing in...":"Sign in"}</button>
     </form></div></div>;
@@ -2040,8 +2128,19 @@ function StudentModal({student,classes,classesLoading,classesError,saving,onClos
     }
     : {student_number:"",first_name:"",last_name:"",email:"",classIds:[]});
   const [error,setError]=useState("");
+  const [classSearch,setClassSearch]=useState("");
+  const [classOptionsOpen,setClassOptionsOpen]=useState(false);
   const modalRef=useRef(null);
+  const classPickerRef=useRef(null);
   useDialogAccessibility(modalRef,()=>{if(!saving)onClose();});
+  useEffect(()=>{
+    if (!classOptionsOpen) return undefined;
+    function closeOnOutsideClick(event) {
+      if (!classPickerRef.current?.contains(event.target)) setClassOptionsOpen(false);
+    }
+    document.addEventListener("mousedown",closeOnOutsideClick);
+    return ()=>document.removeEventListener("mousedown",closeOnOutsideClick);
+  },[classOptionsOpen]);
   function submit(event) {
     event.preventDefault();
     const studentDetails = {
@@ -2079,8 +2178,37 @@ function StudentModal({student,classes,classesLoading,classesError,saving,onClos
     }));
   }
 
+  function selectClassOffering(classId) {
+    toggleClass(classId,true);
+    setClassSearch("");
+    setClassOptionsOpen(false);
+  }
+
+  const selectedClasses = [...new Set(form.classIds)]
+    .map(classId => classes.find(classItem => classItem.id === classId))
+    .filter(Boolean);
+  const matchingClasses = classes.filter(classItem => {
+    if (form.classIds.includes(classItem.id)) return false;
+    const searchableText = [
+      classItem.program_name,
+      classItem.section,
+      classItem.subject_name,
+      classItem.school_year
+    ].join(" ").toLowerCase();
+    return searchableText.includes(classSearch.trim().toLowerCase());
+  });
+
+  function classOfferingLabel(classItem) {
+    return [
+      classItem.program_name?.trim() || "Not assigned",
+      classItem.section?.trim() || "Not assigned",
+      classItem.subject_name?.trim() || "Not assigned",
+      classItem.school_year?.trim() || "Not assigned"
+    ].join(" – ");
+  }
+
   return <div className="modal-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget&&!saving)onClose();}}>
-    <form ref={modalRef} className="modal-card" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="student-modal-title" tabIndex={-1}>
+    <form ref={modalRef} className="modal-card student-modal-card" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="student-modal-title" tabIndex={-1}>
       <div className="modal-heading"><div><h2 id="student-modal-title">{student?"Edit student":"Add student"}</h2><p>Enter the student's basic information.</p></div>
         <button type="button" className="icon-button" aria-label="Close student form" onClick={onClose} disabled={saving}><X size={19}/></button></div>
       <label className="form-label">Student number</label>
@@ -2097,15 +2225,53 @@ function StudentModal({student,classes,classesLoading,classesError,saving,onClos
         : classesError
           ? <p className="form-error" role="alert">Available classes could not be loaded. Please try again later.</p>
           : classes.length
-            ? <div>{classes.map(classItem => {
-              const enrolled = student?.classIds.includes(classItem.id);
-              return <label className="form-label" key={classItem.id}>
-                <input type="checkbox" checked={form.classIds.includes(classItem.id)}
-                  disabled={saving||enrolled}
-                  onChange={event=>toggleClass(classItem.id,event.target.checked)}/>
-                {` ${classItem.class_name} · ${classItem.section} · ${classItem.school_year}${enrolled?" (enrolled)":""}`}
-              </label>;
-            })}</div>
+            ? <div className="student-class-selection">
+              <div className="student-class-picker" ref={classPickerRef}>
+                <input
+                  className="form-input"
+                  type="search"
+                  role="combobox"
+                  aria-label="Search class offerings"
+                  aria-autocomplete="list"
+                  aria-controls="student-class-options"
+                  aria-expanded={classOptionsOpen}
+                  value={classSearch}
+                  onClick={()=>setClassOptionsOpen(true)}
+                  onFocus={()=>setClassOptionsOpen(true)}
+                  onChange={event=>setClassSearch(event.target.value)}
+                  disabled={saving}
+                  placeholder="Search program, section, subject, or school year"
+                />
+                {classOptionsOpen&&!saving&&<div className="student-class-options" id="student-class-options" role="listbox" aria-label="Available class offerings">
+                  {matchingClasses.length
+                    ? matchingClasses.map(classItem => <button
+                      type="button"
+                      className="student-class-option"
+                      key={classItem.id}
+                      role="option"
+                      aria-selected="false"
+                      onClick={()=>selectClassOffering(classItem.id)}
+                    >{classOfferingLabel(classItem)}</button>)
+                    : <p className="student-class-options-empty">No matching classes found</p>}
+                </div>}
+              </div>
+              <div className="student-selected-classes" aria-label="Selected class offerings">
+                {selectedClasses.length
+                  ? selectedClasses.map(classItem => {
+                    const existingEnrollment = student?.classIds.includes(classItem.id);
+                    return <div className="student-selected-class" key={classItem.id}>
+                      <span>
+                        <strong>{classItem.program_name?.trim() || "Not assigned"}</strong>
+                        <span>{classItem.section?.trim() || "Not assigned"} · {classItem.subject_name?.trim() || "Not assigned"} · {classItem.school_year?.trim() || "Not assigned"}</span>
+                      </span>
+                      {existingEnrollment
+                        ? <span className="student-enrollment-status">Enrolled</span>
+                        : <button type="button" className="text-button danger-text" onClick={()=>toggleClass(classItem.id,false)} disabled={saving}>Remove</button>}
+                    </div>;
+                  })
+                  : <p className="student-selection-empty">No class offerings selected.</p>}
+              </div>
+            </div>
             : <p>No classes are available for enrollment. Create or get access to a class first.</p>}
       {error&&<p className="form-error" role="alert">{error}</p>}
       <div className="modal-actions">
@@ -2119,7 +2285,14 @@ function StudentModal({student,classes,classesLoading,classesError,saving,onClos
 }
 
 function ClassModal({classItem,onClose,onSave,saving}) {
-  const [form,setForm]=useState(classItem || {class_name:"",section:"",school_year:""});
+  const [form,setForm]=useState(classItem
+    ? {
+      program_name: classItem.program_name ?? "",
+      section: classItem.section ?? "",
+      subject_name: classItem.subject_name ?? "",
+      school_year: classItem.school_year ?? ""
+    }
+    : {program_name:"",section:"",subject_name:"",school_year:""});
   const [error,setError]=useState("");
   const modalRef=useRef(null);
   useDialogAccessibility(modalRef,()=>{if(!saving)onClose();});
@@ -2127,13 +2300,15 @@ function ClassModal({classItem,onClose,onSave,saving}) {
   async function submit(event) {
     event.preventDefault();
     const classDetails = {
-      class_name: form.class_name.trim(),
+      program_name: form.program_name.trim(),
       section: form.section.trim(),
+      subject_name: form.subject_name.trim(),
       school_year: form.school_year.trim()
     };
 
-    if (!classDetails.class_name || !classDetails.section || !classDetails.school_year) {
-      setError("Please complete the class name, section, and school year.");
+    if (((!classItem || classItem.program_name) && !classDetails.program_name) ||
+        !classDetails.section || !classDetails.school_year) {
+      setError("Please complete the program name, section, and school year.");
       return;
     }
 
@@ -2146,14 +2321,16 @@ function ClassModal({classItem,onClose,onSave,saving}) {
 
   return <div className="modal-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget&&!saving)onClose();}}>
     <form ref={modalRef} className="modal-card" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="class-modal-title" tabIndex={-1}>
-      <div className="modal-heading"><div><h2 id="class-modal-title">{classItem?"Edit class":"Add class"}</h2><p>Enter the class and school-year information.</p></div>
+      <div className="modal-heading"><div><h2 id="class-modal-title">{classItem?"Edit class":"Add class"}</h2><p>Enter the program, section, subject, and school-year information.</p></div>
         <button type="button" className="icon-button" aria-label="Close class form" onClick={onClose} disabled={saving}><X size={19}/></button></div>
-      <label className="form-label">Class name</label>
-      <input className="form-input" data-dialog-initial-focus value={form.class_name} onChange={event=>change("class_name",event.target.value)} required placeholder="e.g. Computer Engineering"/>
-      <label className="form-label">Section</label>
-      <input className="form-input" value={form.section} onChange={event=>change("section",event.target.value)} required placeholder="e.g. CPE 3A"/>
-      <label className="form-label">School year</label>
-      <input className="form-input" value={form.school_year} onChange={event=>change("school_year",event.target.value)} required placeholder="e.g. 2026-2027"/>
+      <label className="form-label" htmlFor="class-program-name">Program Name</label>
+      <input id="class-program-name" className="form-input" data-dialog-initial-focus value={form.program_name} onChange={event=>change("program_name",event.target.value)} required={!classItem || !!classItem.program_name} placeholder="e.g. Computer Engineering"/>
+      <label className="form-label" htmlFor="class-section">Section</label>
+      <input id="class-section" className="form-input" value={form.section} onChange={event=>change("section",event.target.value)} required placeholder="e.g. 4A"/>
+      <label className="form-label" htmlFor="class-subject-name">Subject Name</label>
+      <input id="class-subject-name" className="form-input" value={form.subject_name} onChange={event=>change("subject_name",event.target.value)} placeholder="e.g. Computer Networks"/>
+      <label className="form-label" htmlFor="class-school-year">School Year</label>
+      <input id="class-school-year" className="form-input" value={form.school_year} onChange={event=>change("school_year",event.target.value)} required placeholder="e.g. 2026-2027"/>
       {error&&<p className="form-error" role="alert">{error}</p>}
       <div className="modal-actions">
         <button type="button" className="button button-light" onClick={onClose} disabled={saving}>Cancel</button>
