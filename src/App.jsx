@@ -1,10 +1,10 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./lib/supabase";
 import {
   Activity, Bell, BookOpen, CalendarDays, Check, CheckCheck, ChevronDown,
   ClipboardCheck, Download, FileBarChart, GraduationCap, LayoutDashboard,
-  LogOut, Menu, Plus, Search, Settings, ShieldCheck, SlidersHorizontal,
-  UserRound, Users, X
+  Eye, EyeOff, LogOut, Menu, Plus, Search, Settings, ShieldCheck,
+  SlidersHorizontal, UserRound, Users, X, AlertTriangle
 } from "lucide-react";
 
 const initialStudents = [
@@ -47,6 +47,54 @@ function readStore(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; }
   catch { return fallback; }
 }
+function useDialogAccessibility(dialogRef, onClose) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return undefined;
+    const previousFocus = document.activeElement;
+    const previousOverflow = document.body.style.overflow;
+    const focusableSelector = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    document.body.style.overflow = "hidden";
+
+    const initialFocus = dialog.querySelector("[data-dialog-initial-focus]") || dialog.querySelector(focusableSelector);
+    (initialFocus || dialog).focus();
+
+    function handleKeyDown(event) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+
+      const focusable = [...dialog.querySelectorAll(focusableSelector)];
+      if (!focusable.length) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
+    };
+  }, [dialogRef]);
+}
 function Status({ value }) {
   return <span className={`status status-${value.toLowerCase()}`}>{value}</span>;
 }
@@ -64,6 +112,7 @@ function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState("");
   const [notificationPanelOpen, setNotificationPanelOpen] = useState(false);
+  const [confirmation, setConfirmation] = useState(null);
   const [announcements, setAnnouncements] = useState([]);
   const [announcementReadIds, setAnnouncementReadIds] = useState([]);
   const [announcementDataUserId, setAnnouncementDataUserId] = useState("");
@@ -118,6 +167,10 @@ function App() {
   const [studentModal, setStudentModal] = useState(false);
   const [editing, setEditing] = useState(null);
   const [mobileNav, setMobileNav] = useState(false);
+  const mobileMenuButtonRef = useRef(null);
+  const sidebarCloseButtonRef = useRef(null);
+  const sidebarRef = useRef(null);
+  const mobileNavWasOpen = useRef(false);
   const [customDisplayName, setCustomDisplayName] = useState(() => {
     const savedName = readStore("sa_teacher", "");
     return typeof savedName === "string" ? savedName.trim() : "";
@@ -127,6 +180,70 @@ function App() {
     authUser?.email ||
     "Teacher";
   const attendanceClassAvailable = classes.some(classItem => classItem.id === attendanceClassId);
+
+  function requestConfirmation(details) {
+    setConfirmation(details);
+  }
+
+  function confirmPendingAction() {
+    const action = confirmation?.onConfirm;
+    setConfirmation(null);
+    if (action) void action();
+  }
+
+  useEffect(() => {
+    if (!mobileNav) {
+      if (mobileNavWasOpen.current && window.matchMedia("(max-width: 820px)").matches) {
+        mobileMenuButtonRef.current?.focus();
+      }
+      mobileNavWasOpen.current = false;
+      return undefined;
+    }
+
+    mobileNavWasOpen.current = true;
+    sidebarCloseButtonRef.current?.focus();
+    const previousBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    function handleNavigationKeyDown(event) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMobileNav(false);
+        return;
+      }
+
+      if (event.key !== "Tab") return;
+      const focusableElements = sidebarRef.current?.querySelectorAll(
+        'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      );
+      if (!focusableElements?.length) return;
+
+      const firstElement = focusableElements[0];
+      const lastElement = focusableElements[focusableElements.length - 1];
+      if (event.shiftKey && document.activeElement === firstElement) {
+        event.preventDefault();
+        lastElement.focus();
+      } else if (!event.shiftKey && document.activeElement === lastElement) {
+        event.preventDefault();
+        firstElement.focus();
+      }
+    }
+
+    document.addEventListener("keydown", handleNavigationKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleNavigationKeyDown);
+      document.body.style.overflow = previousBodyOverflow;
+    };
+  }, [mobileNav]);
+
+  useEffect(() => {
+    const desktopQuery = window.matchMedia("(min-width: 821px)");
+    function closeDrawerOnDesktop(event) {
+      if (event.matches) setMobileNav(false);
+    }
+    desktopQuery.addEventListener("change", closeDrawerOnDesktop);
+    return () => desktopQuery.removeEventListener("change", closeDrawerOnDesktop);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -1161,8 +1278,15 @@ function App() {
   }
 
   async function deleteStudent(student) {
-    if (!confirm(`Delete ${student.first_name} ${student.last_name}? Existing class enrollments will not be removed.`)) return;
+    requestConfirmation({
+      title: "Delete student?",
+      message: `Delete ${student.first_name} ${student.last_name}? Existing class enrollments will not be removed.`,
+      confirmLabel: "Delete student",
+      onConfirm: () => performStudentDeletion(student)
+    });
+  }
 
+  async function performStudentDeletion(student) {
     setStudentDeletingId(student.id);
     setDatabaseStudentsError("");
     try {
@@ -1260,8 +1384,15 @@ function App() {
   }
 
   async function deleteClass(classItem) {
-    if (!confirm(`Delete ${classItem.class_name}?`)) return;
+    requestConfirmation({
+      title: "Delete class?",
+      message: `Delete ${classItem.class_name}?`,
+      confirmLabel: "Delete class",
+      onConfirm: () => performClassDeletion(classItem)
+    });
+  }
 
+  async function performClassDeletion(classItem) {
     setClassDeletingId(classItem.id);
     setClassesError("");
     try {
@@ -1313,40 +1444,53 @@ function App() {
     URL.revokeObjectURL(url);
   }
 
-  async function handleLogout() {
-    if (confirm("Are you sure you want to log out?")) {
-      setAuthError("");
-      try {
-        const { error } = await supabase.auth.signOut();
-        if (error) {
-          console.error("Sign-out failed:", error.message);
-          setAuthError("Unable to log out. Please try again.");
-          return;
-        }
+  function handleLogout() {
+    requestConfirmation({
+      title: "Log out?",
+      message: "Are you sure you want to log out?",
+      confirmLabel: "Log out",
+      tone: "neutral",
+      onConfirm: performLogout
+    });
+  }
 
-        setPage("Dashboard");
-        setMobileNav(false);
-        setSearch("");
-        setSection("All sections");
-      } catch (error) {
-        console.error("Sign-out failed:", error);
+  async function performLogout() {
+    setAuthError("");
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        console.error("Sign-out failed:", error.message);
         setAuthError("Unable to log out. Please try again.");
+        return;
       }
+
+      setPage("Dashboard");
+      setMobileNav(false);
+      setSearch("");
+      setSection("All sections");
+    } catch (error) {
+      console.error("Sign-out failed:", error);
+      setAuthError("Unable to log out. Please try again.");
     }
   }
 
   if (authLoading) {
-    return <div className="login-screen"><div className="login-form-side"><div className="login-card">Checking your session...</div></div></div>;
+    return <div className="login-screen"><div className="login-form-side"><div className="login-card login-loading" role="status">Checking your session...</div></div></div>;
   }
   if (!authUser || !roleLabel) {
     return <Login authError={authError || "Your account profile is missing or has an invalid role."} />;
   }
 
   return <div className="app-shell">
-    <aside className={`sidebar ${mobileNav ? "sidebar-open" : ""}`}>
-      <div className="brand"><div className="brand-mark"><Check size={17} strokeWidth={3} /></div><span>StudentAttend</span></div>
+    <aside id="primary-sidebar" ref={sidebarRef} className={`sidebar ${mobileNav ? "sidebar-open" : ""}`}
+      aria-label="Primary navigation">
+      <div className="brand"><div className="brand-mark"><Check size={17} strokeWidth={3} /></div><span>StudentAttend</span>
+        <button ref={sidebarCloseButtonRef} type="button" className="icon-button sidebar-close" aria-label="Close navigation"
+          onClick={() => setMobileNav(false)}><X size={19}/></button>
+      </div>
       <div className="nav-caption">MAIN MENU</div>
-      <nav>{navItems.map(([label, Icon]) => <button key={label} className={`nav-link ${page === label ? "active" : ""}`}
+      <nav>{navItems.map(([label, Icon]) => <button key={label} aria-current={page === label ? "page" : undefined}
+        className={`nav-link ${page === label ? "active" : ""}`}
         onClick={() => { setPage(label); setMobileNav(false); }}>
         <Icon size={17} /><span>{label}</span>
       </button>)}</nav>
@@ -1354,10 +1498,12 @@ function App() {
         <div><strong>Classroom tools</strong><small>Simple. Clear. Organized.</small></div>
       </div>
     </aside>
+    {mobileNav&&<button type="button" className="sidebar-backdrop" aria-label="Close navigation" onClick={()=>setMobileNav(false)}/>}
 
     <main className="main-area">
       <header className="topbar">
-        <button className="icon-button mobile-menu" onClick={() => setMobileNav(!mobileNav)}><Menu size={20}/></button>
+        <button ref={mobileMenuButtonRef} type="button" className="icon-button mobile-menu" aria-label={mobileNav?"Close navigation":"Open navigation"}
+          aria-controls="primary-sidebar" aria-expanded={mobileNav} onClick={() => setMobileNav(open=>!open)}><Menu size={20}/></button>
         <div className="topbar-title">Student Attendance Management System</div>
         <div className="topbar-actions"><span className="role-label">{roleLabel}</span>
           <div className="notification-anchor">
@@ -1375,6 +1521,7 @@ function App() {
               onMarkRead={markAnnouncementRead}
               onMarkAllRead={markAllAnnouncementsRead}
               onRefresh={() => setAnnouncementRefreshKey(key => key + 1)}
+              requestConfirmation={requestConfirmation}
               onClose={() => setNotificationPanelOpen(false)}
             />}
           </div>
@@ -1391,7 +1538,8 @@ function App() {
           error={visibleDashboardError} onTake={() => setPage("Take Attendance")}
           totalClassCount={classes.length} classesLoading={classesLoading} classesError={classesError}
           weeklyAttendance={weeklyAttendance} weeklyLoading={weeklyAttendanceLoading} weeklyError={weeklyAttendanceError}
-          dashboardDate={dashboardDate} setDashboardDate={setDashboardDate} />}
+          dashboardDate={dashboardDate} setDashboardDate={setDashboardDate}
+          userName={customDisplayName.trim() || (typeof profile?.full_name === "string" ? profile.full_name.trim() : "")} />}
         {page === "Take Attendance" && <section>
           <PageHeading title="Take Attendance" subtitle="Mark each student's attendance and save the class record." />
           <div className="notice"><CalendarDays size={17}/><span>Select a class and date, update each status, then save the attendance record.</span></div>
@@ -1564,7 +1712,12 @@ function App() {
             <div className="settings-divider"/>
             <div className="settings-section"><h3>Data storage</h3>
               <div className="settings-field"><p>Reset affects only legacy sample students and attendance records stored in this browser. It does not delete or modify Supabase classes, students, attendance sessions, or attendance records.</p>
-                <button className="button button-danger-outline" onClick={()=>{if(confirm("Reset all student and attendance data to the sample data?")){setStudents(initialStudents);setRecords({[today]:seedAttendance});setSelectedDate(today);}}}>Reset sample data</button>
+                <button className="button button-danger-outline" onClick={()=>requestConfirmation({
+                  title:"Reset sample data?",
+                  message:"Reset all student and attendance data to the sample data?",
+                  confirmLabel:"Reset sample data",
+                  onConfirm:()=>{setStudents(initialStudents);setRecords({[today]:seedAttendance});setSelectedDate(today);}
+                })}>Reset sample data</button>
               </div>
             </div>
           </div></section>}
@@ -1574,23 +1727,34 @@ function App() {
       classesError={classesError} saving={studentSaving} onClose={()=>{setStudentModal(false);setEditing(null);}} onSave={saveStudent}/>}
     {classModal && <ClassModal classItem={classEditing} saving={classSaving} onClose={()=>{setClassModal(false);setClassEditing(null);}}
       onSave={saveClass}/>}
+    {confirmation&&<ConfirmationDialog confirmation={confirmation} onCancel={()=>setConfirmation(null)} onConfirm={confirmPendingAction}/>}
   </div>;
 }
 
 function PageHeading({title,subtitle,action}) {
   return <div className="page-heading"><div><h1>{title}</h1><p>{subtitle}</p></div>{action}</div>;
 }
-function AnnouncementPanel({announcements,readIds,loading,error,isAdmin,userId,onMarkRead,onMarkAllRead,onRefresh,onClose}) {
+function AnnouncementPanel({announcements,readIds,loading,error,isAdmin,userId,onMarkRead,onMarkAllRead,onRefresh,requestConfirmation,onClose}) {
   const [editingId,setEditingId]=useState(null);
   const [title,setTitle]=useState("");
   const [body,setBody]=useState("");
   const [saving,setSaving]=useState(false);
   const [actionError,setActionError]=useState("");
   const [actionMessage,setActionMessage]=useState("");
+  const onCloseRef=useRef(onClose);
+  onCloseRef.current=onClose;
   const publishedAnnouncements=announcements
     .filter(announcement=>announcement.is_published)
     .sort((left,right)=>new Date(right.published_at)-new Date(left.published_at));
   const unreadCount=publishedAnnouncements.filter(announcement=>!readIds.includes(announcement.id)).length;
+
+  useEffect(()=>{
+    function handleKeyDown(event) {
+      if(event.key==="Escape"&&!document.querySelector('[role="alertdialog"]')) onCloseRef.current();
+    }
+    document.addEventListener("keydown",handleKeyDown);
+    return ()=>document.removeEventListener("keydown",handleKeyDown);
+  },[]);
 
   function resetEditor() {
     setEditingId(null);
@@ -1654,7 +1818,15 @@ function AnnouncementPanel({announcements,readIds,loading,error,isAdmin,userId,o
   }
 
   async function deleteAnnouncement(announcement) {
-    if (!confirm(`Delete "${announcement.title}"? This cannot be undone.`)) return;
+    requestConfirmation({
+      title:"Delete announcement?",
+      message:`Delete "${announcement.title}"? This cannot be undone.`,
+      confirmLabel:"Delete announcement",
+      onConfirm:()=>performAnnouncementDeletion(announcement)
+    });
+  }
+
+  async function performAnnouncementDeletion(announcement) {
     setSaving(true);
     setActionError("");
     setActionMessage("");
@@ -1672,16 +1844,16 @@ function AnnouncementPanel({announcements,readIds,loading,error,isAdmin,userId,o
     }
   }
 
-  return <div className="notification-panel" role="dialog" aria-label="Notifications">
+  return <div className="notification-panel" role="dialog" aria-labelledby="notification-panel-title" aria-modal="false">
     <div className="notification-heading">
-      <div><h3>Notifications</h3><p>{unreadCount ? `${unreadCount} unread` : "Announcement history"}</p></div>
+      <div><h3 id="notification-panel-title">Notifications</h3><p>{unreadCount ? `${unreadCount} unread` : "Announcement history"}</p></div>
       <div className="notification-heading-actions">
         {unreadCount>0&&<button type="button" className="text-button" onClick={onMarkAllRead}>Mark all read</button>}
         <button type="button" className="icon-button" aria-label="Close notifications" onClick={onClose}><X size={17}/></button>
       </div>
     </div>
     {loading
-      ? <p className="notification-state">Loading notifications...</p>
+      ? <p className="notification-state notification-loading" role="status">Loading notifications...</p>
       : error
         ? <p className="form-error notification-state" role="alert">{error}</p>
         : publishedAnnouncements.length
@@ -1691,10 +1863,10 @@ function AnnouncementPanel({announcements,readIds,loading,error,isAdmin,userId,o
                 <div className="notification-item-heading"><strong>{announcement.title}</strong><time>{new Date(announcement.published_at).toLocaleString()}</time></div>
                 <p>{announcement.body}</p>
                 {!isRead&&<button type="button" className="text-button" onClick={()=>onMarkRead(announcement.id)}>Mark as read</button>}
-                {isRead&&<span className="notification-read-label">Read</span>}
+                {isRead&&<span className="notification-read-label"><Check size={13}/> Read</span>}
               </article>;
             })}</div>
-          : <p className="notification-state">No announcements yet.</p>}
+          : <p className="notification-state notification-empty" role="status">No announcements yet.</p>}
 
     {isAdmin&&<div className="announcement-management">
       <div className="notification-section-heading"><h4>Manage announcements</h4>
@@ -1721,20 +1893,56 @@ function AnnouncementPanel({announcements,readIds,loading,error,isAdmin,userId,o
       </div>)}</div>}
       {actionError&&!editingId&&<p className="form-error" role="alert">{actionError}</p>}
       {actionMessage&&!editingId&&<p className="notification-success" role="status">{actionMessage}</p>}
-      {!announcements.length&&!editingId&&!loading&&!error&&<p className="notification-state">No announcements to manage.</p>}
+      {!announcements.length&&!editingId&&!loading&&!error&&<p className="notification-state notification-empty" role="status">No announcements to manage.</p>}
     </div>}
   </div>;
 }
-function Dashboard({studentCount,counts,attendanceRate,rows,loading,error,onTake,totalClassCount,classesLoading,classesError,weeklyAttendance,weeklyLoading,weeklyError,dashboardDate,setDashboardDate}) {
+
+function ConfirmationDialog({confirmation,onCancel,onConfirm}) {
+  const dialogRef=useRef(null);
+  useDialogAccessibility(dialogRef,onCancel);
+  const titleId="confirmation-dialog-title";
+  const messageId="confirmation-dialog-message";
+
+  return <div className="modal-backdrop confirmation-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget)onCancel();}}>
+    <div ref={dialogRef} className={`modal-card confirmation-card ${confirmation.tone==="neutral"?"confirmation-neutral":""}`}
+      role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={messageId} tabIndex={-1}>
+      <div className="confirmation-icon"><AlertTriangle size={21}/></div>
+      <div className="confirmation-content">
+        <h2 id={titleId}>{confirmation.title}</h2>
+        <p id={messageId}>{confirmation.message}</p>
+      </div>
+      <div className="modal-actions confirmation-actions">
+        <button type="button" className="button button-light" onClick={onCancel} data-dialog-initial-focus>Cancel</button>
+        <button type="button" className={`button ${confirmation.tone==="neutral"?"button-primary":"button-danger-outline confirmation-danger"}`}
+          onClick={onConfirm}>{confirmation.confirmLabel || "Confirm"}</button>
+      </div>
+    </div>
+  </div>;
+}
+
+function Dashboard({studentCount,counts,attendanceRate,rows,loading,error,onTake,totalClassCount,classesLoading,classesError,weeklyAttendance,weeklyLoading,weeklyError,dashboardDate,setDashboardDate,userName}) {
+  const [currentHour, setCurrentHour] = useState(() => new Date().getHours());
   const present=counts.Present||0, absent=counts.Absent||0, late=counts.Late||0, excused=counts.Excused||0;
   const hasWeeklyAttendance=weeklyAttendance.some(day=>day.rate!==null);
-  return <section>
-    <div className="welcome-row"><div><h1>Good afternoon, Teacher!</h1><p>Here's your class attendance snapshot.</p></div>
+  const greeting = currentHour < 12 ? "Good morning" : currentHour < 17 ? "Good afternoon" : "Good evening";
+  const greetingName = typeof userName === "string" ? userName.trim().split(/\s+/)[0] : "";
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => setCurrentHour(new Date().getHours()), 60_000);
+    return () => window.clearInterval(intervalId);
+  }, []);
+
+  return <section className="dashboard-page">
+    <div className="welcome-row"><div><h1>{greeting}{greetingName ? `, ${greetingName}` : ""}!</h1><p>Here's your class attendance snapshot.</p></div>
       <button className="button button-primary" onClick={onTake}><Plus size={16}/> Take attendance</button></div>
-    <div className="dashboard-date"><CalendarDays size={15}/><input aria-label="Dashboard date" type="date" value={dashboardDate} onChange={e=>setDashboardDate(e.target.value)}/></div>
+    <div className="dashboard-section-heading">
+      <h2>Attendance overview</h2>
+      <div className="dashboard-date"><CalendarDays size={16}/><input aria-label="Dashboard date" type="date" value={dashboardDate} onChange={e=>setDashboardDate(e.target.value)}/></div>
+    </div>
     {error&&<p className="form-error" role="alert">{error}</p>}
     {classesError&&<p className="form-error" role="alert">{classesError}</p>}
-    <div className="stats-grid"><StatCard label="Total students" value={loading?"...":studentCount} note="Distinct students in your classes" icon={Users} tone="blue"/>
+    <div className="stats-grid dashboard-stats"><StatCard label="Total students" value={loading?"...":studentCount} note="Distinct students in your classes" icon={Users} tone="blue"/>
       <StatCard label="Total Classes" value={classesLoading?"...":classesError?"—":totalClassCount} note="Classes available to you" icon={BookOpen} tone="blue"/>
       <StatCard label="Present today" value={loading?"...":present} note="Marked present" icon={CheckCheck} tone="green"/>
       <StatCard label="Absent today" value={loading?"...":absent} note="Marked absent" icon={X} tone="red"/>
@@ -1742,7 +1950,7 @@ function Dashboard({studentCount,counts,attendanceRate,rows,loading,error,onTake
       <StatCard label="Excused today" value={loading?"...":excused} note="Marked excused" icon={ShieldCheck} tone="blue"/></div>
     <div className="dashboard-grid">
       <div className="panel recent-panel"><div className="panel-heading"><div><h3>Recent attendance</h3><p>Records for {dashboardDate}</p></div><span className="small-pill">{loading?"...":`${attendanceRate}% attendance`}</span></div>
-        <div className="table-wrap"><table><thead><tr><th>STUDENT</th><th>CLASS / SECTION</th><th>DATE</th><th>STATUS</th></tr></thead><tbody>{loading
+        <div className="table-wrap"><table className="dashboard-attendance-table"><thead><tr><th scope="col">STUDENT</th><th scope="col">CLASS / SECTION</th><th scope="col">DATE</th><th scope="col">STATUS</th></tr></thead><tbody>{loading
           ? <tr><td colSpan="4">Loading Dashboard data...</td></tr>
           : error
             ? <tr><td colSpan="4">Dashboard data could not be loaded.</td></tr>
@@ -1776,6 +1984,7 @@ function Login({authError}) {
   const [email,setEmail]=useState(""),[password,setPassword]=useState("");
   const [error,setError]=useState(authError || "");
   const [submitting,setSubmitting]=useState(false);
+  const [passwordVisible,setPasswordVisible]=useState(false);
 
   useEffect(() => {
     setError(authError || "");
@@ -1807,13 +2016,17 @@ function Login({authError}) {
   return <div className="login-screen"><div className="login-brand-panel"><div className="brand brand-light"><div className="brand-mark"><Check size={17}/></div><span>StudentAttend</span></div>
     <div className="login-copy"><span className="eyebrow">STUDENT ATTENDANCE</span><h1>Every class.<br/>Every student.<br/>Accounted for.</h1><p>A simple way to record attendance,<br/>track absences, and review class records.</p></div>
     <span className="login-footer">CLASSROOM MANAGEMENT</span></div>
-    <div className="login-form-side"><form className="login-card" onSubmit={handleSubmit}>
-      <span className="eyebrow blue-text">WELCOME BACK</span><h2>Sign in to your account</h2><p className="login-sub">Enter your school account details to continue.</p>
-      <label className="form-label">Email address</label><input className="form-input" type="email" value={email} onChange={e=>setEmail(e.target.value)} required/>
-      <label className="form-label">Password</label><input className="form-input" type="password" value={password} onChange={e=>setPassword(e.target.value)} required/>
+    <div className="login-form-side"><form className="login-card" onSubmit={handleSubmit} aria-busy={submitting}>
+      <span className="eyebrow blue-text">WELCOME BACK</span><h2 id="login-title">Sign in to your account</h2><p className="login-sub">Enter your school account details to continue.</p>
+      <label className="form-label" htmlFor="login-email">Email address</label>
+      <input id="login-email" className="form-input" type="email" autoComplete="username" value={email} onChange={e=>setEmail(e.target.value)} required/>
+      <label className="form-label" htmlFor="login-password">Password</label>
+      <div className="login-password-field"><input id="login-password" className="form-input" type={passwordVisible?"text":"password"} autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} required/>
+        <button type="button" className="login-password-toggle" aria-label={passwordVisible?"Hide password":"Show password"} aria-pressed={passwordVisible}
+          onClick={()=>setPasswordVisible(visible=>!visible)}>{passwordVisible?<EyeOff size={18}/>:<Eye size={18}/>}</button></div>
       <div className="login-options"><label><input type="checkbox"/> Remember me</label><button type="button" className="text-button" onClick={()=>alert("Password recovery requires a connected authentication service.")}>Forgot password?</button></div>
-      {error&&<p className="form-error" role="alert">{error}</p>}
-      <button className="button button-primary login-submit" type="submit" disabled={submitting}>{submitting?"Signing in...":"Sign in"}</button>
+      {error&&<p id="login-error" className="form-error login-error" role="alert" aria-live="assertive">{error}</p>}
+      <button className="button button-primary login-submit" type="submit" disabled={submitting} aria-busy={submitting}>{submitting?"Signing in...":"Sign in"}</button>
     </form></div></div>;
 }
 function StudentModal({student,classes,classesLoading,classesError,saving,onClose,onSave}) {
@@ -1827,6 +2040,8 @@ function StudentModal({student,classes,classesLoading,classesError,saving,onClos
     }
     : {student_number:"",first_name:"",last_name:"",email:"",classIds:[]});
   const [error,setError]=useState("");
+  const modalRef=useRef(null);
+  useDialogAccessibility(modalRef,()=>{if(!saving)onClose();});
   function submit(event) {
     event.preventDefault();
     const studentDetails = {
@@ -1865,11 +2080,11 @@ function StudentModal({student,classes,classesLoading,classesError,saving,onClos
   }
 
   return <div className="modal-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget&&!saving)onClose();}}>
-    <form className="modal-card" onSubmit={submit}>
-      <div className="modal-heading"><div><h2>{student?"Edit student":"Add student"}</h2><p>Enter the student's basic information.</p></div>
-        <button type="button" className="icon-button" onClick={onClose} disabled={saving}><X size={19}/></button></div>
+    <form ref={modalRef} className="modal-card" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="student-modal-title" tabIndex={-1}>
+      <div className="modal-heading"><div><h2 id="student-modal-title">{student?"Edit student":"Add student"}</h2><p>Enter the student's basic information.</p></div>
+        <button type="button" className="icon-button" aria-label="Close student form" onClick={onClose} disabled={saving}><X size={19}/></button></div>
       <label className="form-label">Student number</label>
-      <input className="form-input" value={form.student_number} onChange={event=>change("student_number",event.target.value)} required placeholder="e.g. 2026-009"/>
+      <input className="form-input" data-dialog-initial-focus value={form.student_number} onChange={event=>change("student_number",event.target.value)} required placeholder="e.g. 2026-009"/>
       <label className="form-label">First name</label>
       <input className="form-input" value={form.first_name} onChange={event=>change("first_name",event.target.value)} required placeholder="First name"/>
       <label className="form-label">Last name</label>
@@ -1906,6 +2121,8 @@ function StudentModal({student,classes,classesLoading,classesError,saving,onClos
 function ClassModal({classItem,onClose,onSave,saving}) {
   const [form,setForm]=useState(classItem || {class_name:"",section:"",school_year:""});
   const [error,setError]=useState("");
+  const modalRef=useRef(null);
+  useDialogAccessibility(modalRef,()=>{if(!saving)onClose();});
 
   async function submit(event) {
     event.preventDefault();
@@ -1927,12 +2144,12 @@ function ClassModal({classItem,onClose,onSave,saving}) {
 
   const change=(key,value)=>setForm(previous=>({...previous,[key]:value}));
 
-  return <div className="modal-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget)onClose();}}>
-    <form className="modal-card" onSubmit={submit}>
-      <div className="modal-heading"><div><h2>{classItem?"Edit class":"Add class"}</h2><p>Enter the class and school-year information.</p></div>
-        <button type="button" className="icon-button" onClick={onClose}><X size={19}/></button></div>
+  return <div className="modal-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget&&!saving)onClose();}}>
+    <form ref={modalRef} className="modal-card" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="class-modal-title" tabIndex={-1}>
+      <div className="modal-heading"><div><h2 id="class-modal-title">{classItem?"Edit class":"Add class"}</h2><p>Enter the class and school-year information.</p></div>
+        <button type="button" className="icon-button" aria-label="Close class form" onClick={onClose} disabled={saving}><X size={19}/></button></div>
       <label className="form-label">Class name</label>
-      <input className="form-input" value={form.class_name} onChange={event=>change("class_name",event.target.value)} required placeholder="e.g. Computer Engineering"/>
+      <input className="form-input" data-dialog-initial-focus value={form.class_name} onChange={event=>change("class_name",event.target.value)} required placeholder="e.g. Computer Engineering"/>
       <label className="form-label">Section</label>
       <input className="form-input" value={form.section} onChange={event=>change("section",event.target.value)} required placeholder="e.g. CPE 3A"/>
       <label className="form-label">School year</label>
