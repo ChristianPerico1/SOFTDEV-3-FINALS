@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./lib/supabase";
 import {
   Activity, Bell, BookOpen, CalendarDays, Check, CheckCheck, ChevronDown,
-  ClipboardCheck, Download, FileBarChart, GraduationCap, LayoutDashboard,
+  ChevronLeft, ChevronRight, ClipboardCheck, Download, FileBarChart, GraduationCap, LayoutDashboard,
   Eye, EyeOff, LogOut, Menu, Plus, Search, Settings, ShieldCheck,
   SlidersHorizontal, Sun, Moon, UserRound, Users, X, AlertTriangle
 } from "lucide-react";
@@ -46,6 +46,33 @@ const navItems = [
 function readStore(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; }
   catch { return fallback; }
+}
+async function loadAllPages(queryFactory) {
+  const pageSize = 1000;
+  const rows = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await queryFactory().range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    const pageRows = data || [];
+    rows.push(...pageRows);
+    if (pageRows.length < pageSize) return rows;
+  }
+}
+function chunkValues(values, size = 200) {
+  const chunks = [];
+  for (let index = 0; index < values.length; index += size) {
+    chunks.push(values.slice(index, index + size));
+  }
+  return chunks;
+}
+function getHistoryClassLabel(classItem) {
+  if (!classItem) return "Class offering details unavailable";
+  return [
+    classItem.program_name?.trim(),
+    classItem.section?.trim(),
+    classItem.subject_name?.trim() || classItem.class_name?.trim(),
+    classItem.school_year?.trim()
+  ].filter(Boolean).join(" · ") || "Class offering";
 }
 function useDialogAccessibility(dialogRef, onClose) {
   const onCloseRef = useRef(onClose);
@@ -97,6 +124,15 @@ function useDialogAccessibility(dialogRef, onClose) {
 }
 function Status({ value }) {
   return <span className={`status status-${value.toLowerCase()}`}>{value}</span>;
+}
+function StudentNameLink({ student, onViewHistory, children }) {
+  if (!student?.id) {
+    return <strong title="Attendance history is unavailable because this record has no student ID">{children}</strong>;
+  }
+  if (typeof onViewHistory !== "function") return <strong>{children}</strong>;
+  return <button type="button" className="student-name-link" onClick={() => onViewHistory(student)}>
+    {children}
+  </button>;
 }
 function StatCard({ label, value, note, icon: Icon, tone }) {
   return <div className="stat-card">
@@ -160,6 +196,17 @@ function App() {
   const [reportRows, setReportRows] = useState([]);
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState("");
+  const [historyStudent, setHistoryStudent] = useState(null);
+  const [historyRows, setHistoryRows] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const [historyWarning, setHistoryWarning] = useState("");
+  const [historyClassId, setHistoryClassId] = useState("");
+  const [historyMonth, setHistoryMonth] = useState(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  });
+  const [historySelectedDate, setHistorySelectedDate] = useState("");
   const [section, setSection] = useState("All sections");
   const [search, setSearch] = useState("");
   const [studentClassId, setStudentClassId] = useState("");
@@ -554,7 +601,7 @@ function App() {
         if (uniqueStudentIds.length) {
           const { data, error } = await supabase
             .from("students")
-            .select("id, student_number, first_name, last_name")
+            .select("id, student_number, first_name, last_name, email")
             .in("id", uniqueStudentIds);
 
           if (error) throw error;
@@ -600,6 +647,13 @@ function App() {
           const classItem = classById.get(session.class_id);
           return [{
             id: record.session_id + ":" + record.student_id,
+            student: {
+              id: student.id,
+              student_number: student.student_number,
+              first_name: student.first_name,
+              last_name: student.last_name,
+              email: student.email
+            },
             studentNumber: student.student_number,
             studentName: `${student.first_name} ${student.last_name}`.trim(),
             className: classItem?.class_name || "",
@@ -787,7 +841,7 @@ function App() {
         const [{ data: studentRows, error: studentsError }, { data: session, error: sessionError }] = await Promise.all([
           supabase
             .from("students")
-            .select("id, student_number, first_name, last_name")
+            .select("id, student_number, first_name, last_name, email")
             .in("id", studentIds)
             .order("student_number", { ascending: true }),
           supabase
@@ -837,6 +891,92 @@ function App() {
       active = false;
     };
   }, [reportClassId, reportDate, authUser?.id, classes, classesLoading, classesError]);
+
+  useEffect(() => {
+    let active = true;
+    setHistoryRows([]);
+    setHistoryError("");
+    setHistoryWarning("");
+
+    if (page !== "Student Attendance History" || !historyStudent?.id || !authUser) {
+      setHistoryLoading(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    async function loadStudentHistory() {
+      setHistoryLoading(true);
+      try {
+        const attendanceRows = await loadAllPages(() => supabase
+          .from("attendance_records")
+          .select("session_id, status")
+          .eq("student_id", historyStudent.id)
+          .order("session_id", { ascending: true }));
+        if (!active) return;
+
+        const sessionIds = [...new Set(attendanceRows.map(row => row.session_id).filter(Boolean))];
+        const sessionRows = [];
+        for (const ids of chunkValues(sessionIds)) {
+          const { data, error } = await supabase
+            .from("attendance_sessions")
+            .select("id, class_id, attendance_date")
+            .in("id", ids);
+          if (error) throw error;
+          sessionRows.push(...(data || []));
+          if (!active) return;
+        }
+
+        const classIds = [...new Set(sessionRows.map(session => session.class_id).filter(Boolean))];
+        const classRows = [];
+        for (const ids of chunkValues(classIds)) {
+          const { data, error } = await supabase
+            .from("classes")
+            .select("id, program_name, section, subject_name, class_name, school_year")
+            .in("id", ids);
+          if (error) throw error;
+          classRows.push(...(data || []));
+          if (!active) return;
+        }
+
+        const sessionById = new Map(sessionRows.map(session => [session.id, session]));
+        const classById = new Map(classRows.map(classItem => [classItem.id, classItem]));
+        const unmatchedRecords = attendanceRows.filter(record => !sessionById.has(record.session_id)).length;
+        const rows = attendanceRows.flatMap(record => {
+          const session = sessionById.get(record.session_id);
+          if (!session) return [];
+          const classItem = classById.get(session.class_id) || null;
+          return [{
+            id: record.session_id,
+            date: session.attendance_date,
+            classId: session.class_id,
+            classItem,
+            status: record.status
+          }];
+        }).sort((left, right) =>
+          left.date.localeCompare(right.date) ||
+          getHistoryClassLabel(left.classItem).localeCompare(getHistoryClassLabel(right.classItem))
+        );
+
+        setHistoryRows(rows);
+        if (unmatchedRecords) {
+          setHistoryWarning("Some recorded entries could not be displayed because their attendance session details are unavailable.");
+        }
+      } catch (error) {
+        if (!active) return;
+        console.error("Student attendance history loading failed:", error.message || error);
+        setHistoryRows([]);
+        setHistoryError("Unable to load attendance history. Please check your access and try again.");
+      } finally {
+        if (active) setHistoryLoading(false);
+      }
+    }
+
+    void loadStudentHistory();
+    return () => {
+      active = false;
+    };
+  }, [page, historyStudent?.id, authUser?.id]);
 
   useEffect(() => {
     let active = true;
@@ -1052,6 +1192,45 @@ function App() {
   const reportAttendanceRate = reportMarked
     ? Math.round(((reportCounts.Present || 0) + (reportCounts.Late || 0)) / reportMarked * 1000) / 10
     : 0;
+  const historyRowsForFilter = historyRows.filter(row => !historyClassId || row.classId === historyClassId);
+  const historyCounts = historyRowsForFilter.reduce((result, row) => {
+    result[row.status] = (result[row.status] || 0) + 1;
+    return result;
+  }, {});
+  const historyMarked = (historyCounts.Present || 0) + (historyCounts.Absent || 0) +
+    (historyCounts.Late || 0);
+  const historyAttendanceRate = historyMarked
+    ? Math.round(((historyCounts.Present || 0) + (historyCounts.Late || 0)) / historyMarked * 1000) / 10
+    : 0;
+  const historyClassOptions = [...new Map(historyRows.map(row => [
+    row.classId,
+    { id: row.classId, classItem: row.classItem }
+  ])).values()];
+  const historyRowsByDate = historyRowsForFilter.reduce((result, row) => {
+    const dateRows = result.get(row.date) || [];
+    dateRows.push(row);
+    result.set(row.date, dateRows);
+    return result;
+  }, new Map());
+  const historyMonthYear = historyMonth.getFullYear();
+  const historyMonthIndex = historyMonth.getMonth();
+  const historyMonthLabel = historyMonth.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  const historyCalendarCells = (() => {
+    const firstWeekday = new Date(historyMonthYear, historyMonthIndex, 1).getDay();
+    const daysInMonth = new Date(historyMonthYear, historyMonthIndex + 1, 0).getDate();
+    const cells = Array(firstWeekday).fill(null);
+    for (let day = 1; day <= daysInMonth; day += 1) {
+      cells.push({
+        day,
+        date: `${historyMonthYear}-${String(historyMonthIndex + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`
+      });
+    }
+    while (cells.length % 7) cells.push(null);
+    return cells;
+  })();
+  const selectedHistoryDateRows = historySelectedDate
+    ? historyRowsForFilter.filter(row => row.date === historySelectedDate)
+    : [];
   const visibleDashboardData = dashboardDataUserId === authUser?.id
     ? dashboardData
     : { studentCount: 0, counts: {}, rows: [] };
@@ -1176,6 +1355,17 @@ function App() {
     } finally {
       setAttendanceSaving(false);
     }
+  }
+  function openStudentHistory(student) {
+    const now = new Date();
+    setHistoryStudent(student);
+    setHistoryRows([]);
+    setHistoryError("");
+    setHistoryWarning("");
+    setHistoryClassId("");
+    setHistoryMonth(new Date(now.getFullYear(), now.getMonth(), 1));
+    setHistorySelectedDate("");
+    setPage("Student Attendance History");
   }
   async function saveStudent(studentDetails) {
     const accessibleClasses = profile.role === "instructor"
@@ -1587,6 +1777,7 @@ function App() {
         {page === "Dashboard" && <Dashboard studentCount={visibleDashboardData.studentCount} counts={visibleDashboardCounts}
           attendanceRate={dashboardAttendanceRate} rows={visibleDashboardData.rows} loading={visibleDashboardLoading}
           error={visibleDashboardError} onTake={() => setPage("Take Attendance")}
+          onViewHistory={openStudentHistory}
           totalClassCount={classes.length} classesLoading={classesLoading} classesError={classesError}
           weeklyAttendance={weeklyAttendance} weeklyLoading={weeklyAttendanceLoading} weeklyError={weeklyAttendanceError}
           dashboardDate={dashboardDate} setDashboardDate={setDashboardDate}
@@ -1633,7 +1824,9 @@ function App() {
                           const status = attendanceStatuses[student.id] || "Unmarked";
                           return <tr key={student.id}>
                             <td className="muted-cell">{student.student_number}</td>
-                            <td><strong>{`${student.first_name} ${student.last_name}`.trim()}</strong><small className="cell-sub">{student.email}</small></td>
+                            <td><StudentNameLink student={student} onViewHistory={openStudentHistory}>
+                              {`${student.first_name} ${student.last_name}`.trim()}
+                            </StudentNameLink><small className="cell-sub">{student.email}</small></td>
                             <td>{selectedAttendanceClass?.section || ""}</td>
                             <td><select className={`status-select ${status.toLowerCase()}`} value={status}
                               disabled={attendanceLoading||attendanceSaving}
@@ -1707,7 +1900,9 @@ function App() {
                     ? filteredDatabaseStudents.map(student => (
                       <tr key={student.id}>
                         <td>{student.student_number}</td>
-                        <td><strong>{`${student.first_name} ${student.last_name}`.trim()}</strong></td>
+                        <td><StudentNameLink student={student} onViewHistory={openStudentHistory}>
+                          {`${student.first_name} ${student.last_name}`.trim()}
+                        </StudentNameLink></td>
                         <td>{student.email || ""}</td>
                         <td>{student.programs.length ? student.programs.join(", ") : "Not assigned"}</td>
                         <td>{student.sections.length ? student.sections.join(", ") : "Not assigned"}</td>
@@ -1721,6 +1916,152 @@ function App() {
                     ))
                     : <tr><td colSpan="6">No students found. Add a student to get started.</td></tr>}
               </tbody></table></div>
+          </div>
+        </section>}
+
+        {page === "Student Attendance History" && <section className="student-history-page">
+          <PageHeading title="Student Attendance History" subtitle="Review recorded attendance by class and date."
+            action={<button type="button" className="button button-light" onClick={() => setPage("Students")}>
+              <ChevronLeft size={16}/> Back to Students
+            </button>}/>
+          {historyStudent && <div className="panel history-student-card">
+            <div className="history-student-avatar"><UserRound size={22}/></div>
+            <div className="history-student-copy">
+              <span className="history-eyebrow">STUDENT</span>
+              <h2>{`${historyStudent.first_name} ${historyStudent.last_name}`.trim()}</h2>
+              <div className="history-student-details">
+                <span><strong>Student number:</strong> {historyStudent.student_number}</span>
+                {historyStudent.email && <span><strong>Email:</strong> {historyStudent.email}</span>}
+                {historyStudent.programs?.length > 0 && <span><strong>Programs:</strong> {historyStudent.programs.join(", ")}</span>}
+                {historyStudent.sections?.length > 0 && <span><strong>Sections:</strong> {historyStudent.sections.join(", ")}</span>}
+              </div>
+            </div>
+          </div>}
+          {historyError && <p className="form-error" role="alert">{historyError}</p>}
+          {historyWarning && <p className="history-warning" role="status">{historyWarning}</p>}
+          {historyLoading && <p className="history-loading" role="status">Loading recorded attendance history...</p>}
+          <div className="stats-grid history-stats-grid">
+            <StatCard label="Present" value={historyCounts.Present || 0} note="Recorded attendance entries" icon={CheckCheck} tone="green"/>
+            <StatCard label="Absent" value={historyCounts.Absent || 0} note="Recorded attendance entries" icon={X} tone="red"/>
+            <StatCard label="Late" value={historyCounts.Late || 0} note="Recorded attendance entries" icon={CalendarDays} tone="orange"/>
+            <StatCard label="Excused" value={historyCounts.Excused || 0} note="Excluded from attendance rate" icon={ShieldCheck} tone="blue"/>
+            <StatCard label="Attendance rate" value={`${historyAttendanceRate.toFixed(1)}%`}
+              note="Present and late / Present, absent, and late" icon={Activity} tone="blue"/>
+          </div>
+          <div className="toolbar history-toolbar">
+            <div className="field-inline">
+              <label htmlFor="history-class-filter">Class</label>
+              <select id="history-class-filter" value={historyClassId} disabled={historyLoading}
+                onChange={event => setHistoryClassId(event.target.value)}>
+                <option value="">All Classes</option>
+                {historyClassOptions.map(option => <option key={option.id} value={option.id}>
+                  {getHistoryClassLabel(option.classItem)}
+                </option>)}
+              </select>
+            </div>
+          </div>
+          <div className="history-main-grid">
+            <div className="panel history-calendar-panel">
+              <div className="history-calendar-heading">
+                <div>
+                  <h3>Monthly attendance</h3>
+                  <p>{historyMonthLabel}</p>
+                </div>
+                <div className="history-month-controls">
+                  <button type="button" className="icon-button" aria-label="Previous month"
+                    onClick={() => {
+                      setHistorySelectedDate("");
+                      setHistoryMonth(month => new Date(month.getFullYear(), month.getMonth() - 1, 1));
+                    }}>
+                    <ChevronLeft size={18}/>
+                  </button>
+                  <button type="button" className="icon-button" aria-label="Next month"
+                    onClick={() => {
+                      setHistorySelectedDate("");
+                      setHistoryMonth(month => new Date(month.getFullYear(), month.getMonth() + 1, 1));
+                    }}>
+                    <ChevronRight size={18}/>
+                  </button>
+                </div>
+              </div>
+              <div className="history-calendar-grid" role="group" aria-label={`Attendance calendar for ${historyMonthLabel}`}>
+                {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map(day =>
+                  <div className="history-weekday" key={day}>{day}</div>
+                )}
+                {historyCalendarCells.map((cell, index) => {
+                  if (!cell) return <div className="history-calendar-empty" aria-hidden="true" key={`empty-${index}`}/>;
+                  const dateRows = historyRowsByDate.get(cell.date) || [];
+                  const dateStatuses = [...new Set(dateRows.map(row => row.status))];
+                  const calendarStatusClass = dateStatuses.length === 1
+                    ? `status-${dateStatuses[0].toLowerCase()}`
+                    : dateStatuses.length > 1
+                      ? "is-mixed"
+                      : "";
+                  const dateLabel = new Date(`${cell.date}T00:00:00`).toLocaleDateString(undefined, {
+                    month: "long", day: "numeric", year: "numeric"
+                  });
+                  const recordDescription = dateRows.map(row =>
+                    `${row.status}: ${getHistoryClassLabel(row.classItem)}`
+                  ).join("; ");
+                  return <button type="button" aria-pressed={historySelectedDate === cell.date}
+                    aria-label={`${dateLabel}${dateRows.length ? `, ${dateRows.length} attendance record${dateRows.length === 1 ? "" : "s"}: ${recordDescription}` : ", no recorded attendance"}`}
+                    className={`history-calendar-day${calendarStatusClass ? ` has-attendance ${calendarStatusClass}` : ""}${historySelectedDate === cell.date ? " is-selected" : ""}`}
+                    key={cell.date} onClick={() => setHistorySelectedDate(cell.date)}>
+                    <span className="history-day-number">{cell.day}</span>
+                    {dateStatuses.length > 1 && <span className="history-day-indicators" aria-hidden="true">
+                      {dateStatuses.map(status => {
+                        const count = dateRows.filter(row => row.status === status).length;
+                        return <span className={`history-attendance-indicator status-${status.toLowerCase()}`}
+                          title={`${status}${count > 1 ? ` · ${count} records` : ""}`}
+                          key={status}/>;
+                      })}
+                    </span>}
+                  </button>;
+                })}
+              </div>
+              <div className="history-legend" aria-label="Attendance status legend">
+                {[
+                  ["Present", "present"],
+                  ["Absent", "absent"],
+                  ["Late", "late"],
+                  ["Excused", "excused"]
+                ].map(([label, status]) => <span className="history-legend-item" key={status}>
+                  <span className={`history-legend-dot status-${status}`}/>{label}
+                </span>)}
+              </div>
+              {!historyLoading && !historyError && historyRowsForFilter.length === 0 &&
+                <p className="history-empty">No recorded attendance for this student{historyClassId ? " in this class" : ""}.</p>}
+            </div>
+            <div className="panel history-details-panel">
+              <div className="history-details-heading">
+                <h3>Selected date details</h3>
+                <p>{historySelectedDate
+                  ? new Date(`${historySelectedDate}T00:00:00`).toLocaleDateString(undefined, {
+                    weekday: "long", month: "long", day: "numeric", year: "numeric"
+                  })
+                  : "Select a date on the calendar"}</p>
+              </div>
+              {!historySelectedDate
+                ? <p className="history-details-empty">Choose a calendar date to view its attendance records.</p>
+                : selectedHistoryDateRows.length
+                  ? <div className="history-record-list">
+                    {selectedHistoryDateRows.map((row, index) => <article className="history-record" key={`${row.id}-${index}`}>
+                      <div className="history-record-copy">
+                        <strong>{row.classItem?.subject_name?.trim() || row.classItem?.class_name?.trim() || "Class details unavailable"}</strong>
+                        <span>{[
+                          row.classItem?.program_name?.trim(),
+                          row.classItem?.section?.trim(),
+                          row.classItem?.school_year?.trim()
+                        ].filter(Boolean).join(" · ") || "Program, section, or school year unavailable"}</span>
+                        <small>Attendance date: {new Date(`${row.date}T00:00:00`).toLocaleDateString(undefined, {
+                          month: "long", day: "numeric", year: "numeric"
+                        })}</small>
+                      </div>
+                      <Status value={row.status}/>
+                    </article>)}
+                  </div>
+                  : <p className="history-details-empty">No attendance records for this date{historyClassId ? " in the selected class" : ""}.</p>}
+            </div>
           </div>
         </section>}
 
@@ -1751,7 +2092,9 @@ function App() {
                     ? <tr><td colSpan="4">Select a class to view its report.</td></tr>
                     : reportRows.length
                       ? reportRows.map(student=><tr key={student.id}>
-                        <td>{student.student_number}</td><td><strong>{student.name}</strong></td>
+                        <td>{student.student_number}</td><td><StudentNameLink student={student} onViewHistory={openStudentHistory}>
+                          {student.name}
+                        </StudentNameLink></td>
                         <td>{selectedReportClass?.section || ""}</td><td><Status value={student.status}/></td>
                       </tr>)
                       : <tr><td colSpan="4">No students are enrolled in this class.</td></tr>}
@@ -2002,7 +2345,7 @@ function ConfirmationDialog({confirmation,onCancel,onConfirm}) {
   </div>;
 }
 
-function Dashboard({studentCount,counts,attendanceRate,rows,loading,error,onTake,totalClassCount,classesLoading,classesError,weeklyAttendance,weeklyLoading,weeklyError,dashboardDate,setDashboardDate,userName}) {
+function Dashboard({studentCount,counts,attendanceRate,rows,loading,error,onTake,onViewHistory,totalClassCount,classesLoading,classesError,weeklyAttendance,weeklyLoading,weeklyError,dashboardDate,setDashboardDate,userName}) {
   const [currentHour, setCurrentHour] = useState(() => new Date().getHours());
   const present=counts.Present||0, absent=counts.Absent||0, late=counts.Late||0, excused=counts.Excused||0;
   const hasWeeklyAttendance=weeklyAttendance.some(day=>day.rate!==null);
@@ -2037,7 +2380,9 @@ function Dashboard({studentCount,counts,attendanceRate,rows,loading,error,onTake
             ? <tr><td colSpan="4">Dashboard data could not be loaded.</td></tr>
             : rows.length
               ? rows.slice(0,6).map(row=><tr key={row.id}>
-                <td><strong>{row.studentName}</strong><small className="cell-sub">{row.studentNumber}</small></td>
+                <td><StudentNameLink student={row.student} onViewHistory={onViewHistory}>
+                  {row.studentName}
+                </StudentNameLink><small className="cell-sub">{row.studentNumber}</small></td>
                 <td>{row.className}<small className="cell-sub">{row.section}</small></td>
                 <td>{row.date}</td><td><Status value={row.status}/></td>
               </tr>)
